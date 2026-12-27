@@ -1,0 +1,67 @@
+name: leetcode
+
+on:
+  push:
+    branches: [feature-dailyProblem, feature-contest]
+  schedule:
+    # Times are UTC. IST = UTC + 5:30
+    - cron: "17 0 * * *"    # 05:47 IST  create today's folder
+    - cron: "47 1 * * *"    # 07:17 IST  backup
+    - cron: "17 17 * * *"   # 22:47 IST  reminder
+    - cron: "47 17 * * *"   # 23:17 IST  reminder backup
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [sync, contest, test-reminder]
+        default: sync
+      contest:
+        description: "Contest name, e.g. weekly-contest-500"
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: leetcode
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: New contest folder
+        if: inputs.action == 'contest'
+        env:
+          CONTEST: ${{ inputs.contest }}
+        run: python3 tools/leet.py contest "$CONTEST"
+
+      - name: Create daily folder and move solved code to main
+        id: sync
+        run: python3 tools/leet.py sync
+
+      - name: Email reminder
+        if: >-
+          always() && (inputs.action == 'test-reminder' ||
+          ((github.event.schedule == '17 17 * * *' || github.event.schedule == '47 17 * * *')
+          && steps.sync.outputs.solved == 'false'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          DAY: ${{ steps.sync.outputs.date }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          title="Solve today's problem: $DAY"
+          if [ "$ACTION" = "test-reminder" ]; then title="Test reminder $(date +%s)"; fi
+          if gh issue list --state all --limit 50 --json title -q '.[].title' | grep -Fxq "$title"; then
+            echo "Already reminded"
+          else
+            gh issue create --title "$title" \
+              --body "@$OWNER today's LeetCode daily is not on main yet. Paste it into feature-dailyProblem before 11:50 PM."
+          fi
