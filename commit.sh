@@ -28,13 +28,13 @@ branch=$(git branch --show-current)
 
 # open today's file on the daily branch (LeetCode's day is UTC)
 if [[ $branch == feature-dailyProblem ]]; then
-  today=$(ls daily/*/*/"$(date -u +%F)"*/solution.cpp 2>/dev/null | head -1 || true)
+  today=$(ls AllDaily/"$(date -u +%d-%m-%Y) - "*.cpp 2>/dev/null | head -1 || true)
   if [[ -n $today ]]; then
     echo "Today's file: $today"
     command -v code >/dev/null && code "$today" || true
     read -r -p "Paste your code, SAVE the file, then press Enter... " _ || exit 0
   else
-    echo "Today's folder is not here yet. Run the leetcode workflow on GitHub, then run this again."
+    echo "Today's file is not here yet. Run the leetcode workflow on GitHub, then run this again."
   fi
 fi
 
@@ -50,9 +50,11 @@ git add -A
 names=()
 while IFS= read -r f; do
   case $f in
-    daily/*/solution.cpp)
-      title=$(head -1 "$f" | tr -d '\r' | sed 's|^// *||')
-      names+=("$title") ;;
+    AllDaily/*.cpp)
+      name=$(basename "$f" .cpp)
+      names+=("${name#??-??-???? - }") ;;
+    extra/*.cpp)
+      names+=("$(basename "$f" .cpp)") ;;
     contests/*.cpp)
       names+=("$(basename "$(dirname "$f")") $(basename "$f" .cpp)") ;;
   esac
