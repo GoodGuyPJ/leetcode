@@ -6,7 +6,7 @@ from pathlib import Path
 DAILY, CONTEST = "feature-dailyProblem", "feature-contest"
 MAIN = Path.cwd()
 TODAY = dt.datetime.now(dt.timezone.utc).date().isoformat()  # LeetCode's day is UTC
-DMY = dt.date.fromisoformat(TODAY).strftime("%d-%m-%Y")
+DMY = dt.date.fromisoformat(TODAY).strftime("%Y-%m-%d")
 ALL, TOPICS = "AllDaily", "DailyLeetcode"
 BOT = ["-c", "user.name=github-actions[bot]",
        "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
@@ -83,9 +83,68 @@ PRIORITY = ["Segment Tree", "Binary Indexed Tree", "Trie", "Union Find", "Dynami
     "Greedy", "Two Pointers", "Prefix Sum", "Bit Manipulation", "Recursion",
     "Hash Table", "Math", "String", "Array"]
 
+SHORT = {"Dynamic Programming": "DP", "Heap (Priority Queue)": "Heap",
+         "Binary Indexed Tree": "Fenwick Tree"}
+
 def pick_topic(tags):
     names = [t["name"] for t in tags or []]
-    return next((p for p in PRIORITY if p in names), names[0] if names else "Unsorted")
+    best = next((p for p in PRIORITY if p in names), names[0] if names else "Unsorted")
+    return SHORT.get(best, best)
+
+def iso(text):
+    """Accept both 27-12-2026 (old names) and 2026-12-27."""
+    fmt = "%d-%m-%Y" if text[2] == "-" else "%Y-%m-%d"
+    return dt.datetime.strptime(text, fmt).date().isoformat()
+
+def rename_dates(tree, branch):
+    """Year-first names, so every folder sorts by date."""
+    old = list((tree / ALL).glob("??-??-???? - *.cpp"))
+    for f in old:
+        new = f.with_name(iso(f.name[:10]) + f.name[10:])
+        if types_path(f).exists():
+            types_path(f).rename(types_path(new))
+        f.rename(new)
+    if old:
+        commit_push(tree, branch, [ALL], "refactor: year-first file names")
+
+def fetch_tags(slug):
+    try:
+        if os.getenv("LEETCODE_MOCK"):
+            data = json.loads(Path(os.environ["LEETCODE_MOCK"]).read_text())
+        else:
+            query = 'query($s: String!) { question(titleSlug: $s) { topicTags { name } } }'
+            req = urllib.request.Request("https://leetcode.com/graphql",
+                json.dumps({"query": query, "variables": {"s": slug}}).encode(),
+                {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0",
+                 "Referer": "https://leetcode.com"})
+            data = json.load(urllib.request.urlopen(req, timeout=30))
+        return data["data"]["question"]["topicTags"]
+    except Exception as e:
+        print(f"::warning::Could not fetch topics for {slug}: {e}")
+        return None
+
+def fill_topics(tree):
+    """Add the Topic line to files that do not have one yet."""
+    for f in sorted((tree / ALL).glob("*.cpp")):
+        text = f.read_text(errors="ignore")
+        url = re.search(r"^// https://leetcode\.com/problems/([\w-]+).*$", text, re.M)
+        if not url or re.search(r"^// Topic:(?![ \t]*Unsorted)", text, re.M):
+            continue
+        tags = fetch_tags(url.group(1))
+        if not tags:
+            continue
+        text = re.sub(r"^// Topic:.*\n", "", text, flags=re.M)
+        url = re.search(r"^// https://leetcode\.com/.*$", text, re.M)
+        f.write_text(text[:url.end()] + f"\n// Topic: {pick_topic(tags)}" + text[url.end():])
+        commit_push(tree, DAILY, [str(f.relative_to(tree))], f"chore: topic for {f.stem}")
+
+def share_scripts(tree, branch):
+    """Keep the helper scripts identical on every branch."""
+    names = [n for n in ("commit.sh", "refresh.sh") if (MAIN / n).exists()]
+    for n in names:
+        shutil.copy(MAIN / n, tree / n)
+    if names:
+        commit_push(tree, branch, names, "chore: update helper scripts")
 
 def today_files(tree):
     return sorted((tree / ALL).glob(f"{DMY} - *.cpp"))
@@ -103,7 +162,7 @@ def migrate(tree, branch):
             name, date = title, f.parent.name[:10]
         else:
             name, date = f.stem[:-13], f.stem[-10:]
-        day = dt.date.fromisoformat(date).strftime("%d-%m-%Y")
+        day = iso(date)
         (tree / ALL).mkdir(exist_ok=True)
         shutil.copy(f, tree / ALL / f"{day} - {safe(name) or 'Daily'}.cpp")
     shutil.rmtree(old)
@@ -138,16 +197,43 @@ def ensure_daily(tree):
         types_path(f).write_text(types)
     commit_push(tree, DAILY, [ALL], f"chore: add {f.stem}")
 
+NOT_DONE = "// Status: Not done for this day"
+
+def mark_missed(tree):
+    """Once a day is over, label an empty file and show it on main too."""
+    day = lambda f: iso(f.name[:10])
+    for f in sorted((tree / ALL).glob("*.cpp")):
+        lines = f.read_text(errors="ignore").splitlines()
+        if solved(f):
+            if NOT_DONE in lines:  # pasted later: drop the label
+                f.write_text("\n".join(l for l in lines if l != NOT_DONE) + "\n")
+                commit_push(tree, DAILY, [str(f.relative_to(tree))], f"chore: solved late {f.stem}")
+            continue
+        if day(f) >= TODAY:
+            continue
+        rel = str(f.relative_to(tree))
+        if NOT_DONE not in lines:
+            f.write_text("\n".join([NOT_DONE, *lines]) + "\n")
+            commit_push(tree, DAILY, [rel], f"chore: not done {f.stem}")
+        dest = MAIN / rel
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(f, dest)
+            commit_push(MAIN, "main", [rel], f"chore: not done {f.stem}")
+
 def build_topics():
     """DailyLeetcode/<Topic>/<Day date - problem>.cpp, rebuilt from AllDaily."""
     root = MAIN / TOPICS
     shutil.rmtree(root, ignore_errors=True)
     for f in sorted((MAIN / ALL).glob("*.cpp")):
+        if not solved(f):
+            continue
         m = re.search(r"^// Topic:[ \t]*(.+)$", f.read_text(errors="ignore"), re.M)
-        folder = root / (safe(m.group(1)) if m else "Unsorted")
+        topic = m.group(1).strip() if m else "Unsorted"
+        folder = root / safe(SHORT.get(topic, topic))
         folder.mkdir(parents=True, exist_ok=True)
-        weekday = dt.datetime.strptime(f.name[:10], "%d-%m-%Y").strftime("%A")
-        shutil.copy(f, folder / f"{weekday} {f.name}")
+        weekday = dt.date.fromisoformat(f.name[:10]).strftime("%A")
+        shutil.copy(f, folder / f"{f.name[:10]} {weekday}{f.name[10:]}")
     if root.exists() or git("ls-files", TOPICS):
         commit_push(MAIN, "main", [TOPICS], "docs: update topic folders")
 
@@ -194,8 +280,8 @@ def promote(tree, branch, top):
 def progress(tree):
     rows = []
     files = (tree / ALL).glob("*.cpp")
-    for f in sorted(files, key=lambda p: (p.name[6:10], p.name[3:5], p.name[:2]), reverse=True):
-        done = (MAIN / f.relative_to(tree)).exists()
+    for f in sorted(files, key=lambda p: p.name[:10], reverse=True):
+        done = (MAIN / f.relative_to(tree)).exists() and solved(MAIN / f.relative_to(tree))
         rows.append(f"| {f.name[:10]} | {f.stem[13:]} | {'Yes' if done else 'No'} |")
     (MAIN / "PROGRESS.md").write_text(
         "# Daily progress\n\n| Date | Problem | Done |\n|---|---|---|\n" + "\n".join(rows) + "\n")
@@ -211,7 +297,13 @@ def sync():
     daily, contest = checkout(DAILY), checkout(CONTEST)
     migrate(daily, DAILY)
     migrate(MAIN, "main")
+    for tree, branch in ((daily, DAILY), (MAIN, "main")):
+        rename_dates(tree, branch)
+    share_scripts(daily, DAILY)
+    share_scripts(contest, CONTEST)
     ensure_daily(daily)
+    fill_topics(daily)
+    mark_missed(daily)
     ok = promote(daily, DAILY, ALL)
     ok = promote(daily, DAILY, "extra") and ok
     ok = promote(contest, CONTEST, "contests") and ok

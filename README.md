@@ -9,6 +9,9 @@
 
 Daily record: [PROGRESS.md](PROGRESS.md)
 
+## Get the latest
+`bash refresh.sh` updates all branches and keeps you on the current one.
+
 ## Daily
 Paste below the comments in today's file in `AllDaily/` on `feature-dailyProblem`, or run `commit.sh`.
 `DailyLeetcode/` is filled automatically.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Switch branch, paste, commit and push. Run from the repo: bash commit.sh
+{ # read the whole script first: switching branches may replace this file
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-# keep this helper on every branch without committing it
-grep -qx "commit.sh" .git/info/exclude 2>/dev/null || echo "commit.sh" >> .git/info/exclude
+[[ -f refresh.sh ]] && bash refresh.sh
 
 ask() { local a; read -r -p "$1 (y/n): " a || exit 0; [[ $a == [Yy]* ]]; }
 pull() {
@@ -28,7 +28,7 @@ branch=$(git branch --show-current)
 
 # open today's file on the daily branch (LeetCode's day is UTC)
 if [[ $branch == feature-dailyProblem ]]; then
-  today=$(ls AllDaily/"$(date -u +%d-%m-%Y) - "*.cpp 2>/dev/null | head -1 || true)
+  today=$(ls AllDaily/"$(date -u +%Y-%m-%d) - "*.cpp 2>/dev/null | head -1 || true)
   if [[ -n $today ]]; then
     echo "Today's file: $today"
     command -v code >/dev/null && code "$today" || true
@@ -52,7 +52,7 @@ while IFS= read -r f; do
   case $f in
     AllDaily/*.cpp)
       name=$(basename "$f" .cpp)
-      names+=("${name#??-??-???? - }") ;;
+      names+=("${name#????-??-?? - }") ;;
     extra/*.cpp)
       names+=("$(basename "$f" .cpp)") ;;
     contests/*.cpp)
@@ -76,3 +76,5 @@ git commit -m "$msg"
 pull
 git push -u origin "$branch"
 echo "Pushed. Check the Actions tab for the green tick."
+exit
+}
