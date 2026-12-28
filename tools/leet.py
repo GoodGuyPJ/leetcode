@@ -138,9 +138,17 @@ def fill_topics(tree):
         f.write_text(text[:url.end()] + f"\n// Topic: {pick_topic(tags)}" + text[url.end():])
         commit_push(tree, DAILY, [str(f.relative_to(tree))], f"chore: topic for {f.stem}")
 
+def tidy(tree):
+    """Topic folders and PROGRESS.md belong to main only; drop stale copies."""
+    stale = [p for p in (TOPICS, "PROGRESS.md") if git("ls-files", p, cwd=tree)]
+    if stale:
+        git("rm", "-r", "-q", "--", *stale, cwd=tree)
+        git("commit", "-m", "chore: remove stale copies", cwd=tree)
+        git("push", "origin", f"HEAD:{DAILY}", cwd=tree)
+
 def share_scripts(tree, branch):
     """Keep the helper scripts identical on every branch."""
-    names = [n for n in ("commit.sh", "refresh.sh") if (MAIN / n).exists()]
+    names = [n for n in ("commit.sh", "refresh.sh", ".gitattributes") if (MAIN / n).exists()]
     for n in names:
         shutil.copy(MAIN / n, tree / n)
     if names:
@@ -299,6 +307,7 @@ def sync():
     migrate(MAIN, "main")
     for tree, branch in ((daily, DAILY), (MAIN, "main")):
         rename_dates(tree, branch)
+    tidy(daily)
     share_scripts(daily, DAILY)
     share_scripts(contest, CONTEST)
     ensure_daily(daily)

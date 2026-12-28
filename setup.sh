@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 git init -q
 git symbolic-ref HEAD refs/heads/main
-git add .github tools contests README.md .gitignore setup.sh
+git add .github tools contests README.md .gitignore .gitattributes setup.sh commit.sh refresh.sh
 git commit -qm "chore: set up repository"
 git remote add origin "$1"
 git push -u origin main

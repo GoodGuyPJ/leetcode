@@ -10,7 +10,7 @@
 Daily record: [PROGRESS.md](PROGRESS.md)
 
 ## Get the latest
-`bash refresh.sh` updates all branches and keeps you on the current one.
+`bash refresh.sh` updates all branches. It says **DONE for today**, or switches to `feature-dailyProblem` and opens today's file.
 
 ## Daily
 Paste below the comments in today's file in `AllDaily/` on `feature-dailyProblem`, or run `commit.sh`.
