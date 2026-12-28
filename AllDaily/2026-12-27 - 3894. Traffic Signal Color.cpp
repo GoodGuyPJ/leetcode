@@ -1,5 +1,6 @@
 // 3894. Traffic Signal Color (Easy)
 // https://leetcode.com/problems/traffic-signal-color/
+// Topic: Math
 // Paste your accepted code below.
 class Solution {
 public:
