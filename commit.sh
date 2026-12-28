@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-[[ -f refresh.sh ]] && bash refresh.sh --update-only
+[[ -f refresh.sh ]] && bash refresh.sh
 
 ask() { local a; read -r -p "$1 (y/n): " a || exit 0; [[ $a == [Yy]* ]]; }
 pull() {
