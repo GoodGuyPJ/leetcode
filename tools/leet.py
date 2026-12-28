@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Daily folder, promotion to main, and progress table. Run from a checkout of main."""
+"""Daily file, promotion to main, and progress table. Run from a checkout of main."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 
 DAILY, CONTEST = "feature-dailyProblem", "feature-contest"
 MAIN = Path.cwd()
 TODAY = dt.datetime.now(dt.timezone.utc).date().isoformat()  # LeetCode's day is UTC
+DMY = dt.date.fromisoformat(TODAY).strftime("%Y-%m-%d")
+ALL, TOPICS = "AllDaily", "DailyLeetcode"
 BOT = ["-c", "user.name=github-actions[bot]",
        "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
 QUERY = """{ activeDailyCodingChallengeQuestion { date link question {
- questionFrontendId title titleSlug difficulty codeSnippets { langSlug code } } } }"""
+ questionFrontendId title titleSlug difficulty topicTags { name } codeSnippets { langSlug code } } } }"""
 
 def git(*args, cwd=MAIN):
     return subprocess.run(["git", *BOT, *args], cwd=cwd, check=True,
@@ -55,6 +57,9 @@ def fetch_daily():
         print(f"::warning::Could not fetch the daily problem: {e}")
         return None
 
+def safe(name):
+    return re.sub(r'[<>:"/\\|?*]', "", name).strip(". ")
+
 def types_from(snippet):
     """LeetCode ships ListNode/TreeNode/Node as a comment. Turn it into real code."""
     for block in re.findall(r"/\*(.*?)\*/", snippet, re.S):
@@ -66,33 +71,171 @@ def types_from(snippet):
                 return "\n".join(lines[start:]).rstrip() + "\n"
     return None
 
-def day_dirs(tree):
-    y, m, _ = TODAY.split("-")
-    return sorted((tree / "daily" / y / m).glob(f"{TODAY}*"))
+def types_path(f):
+    """Hidden helper, only for problems that define their own Node type."""
+    return f.parent / ".types" / (f.stem + ".h")
+
+# Most specific first: LeetCode often lists "Array" before the real technique
+PRIORITY = ["Segment Tree", "Binary Indexed Tree", "Trie", "Union Find", "Dynamic Programming",
+    "Topological Sort", "Shortest Path", "Graph", "Backtracking", "Sliding Window",
+    "Binary Search", "Monotonic Stack", "Monotonic Queue", "Heap (Priority Queue)",
+    "Linked List", "Binary Search Tree", "Binary Tree", "Tree", "Stack", "Queue",
+    "Greedy", "Two Pointers", "Prefix Sum", "Bit Manipulation", "Recursion",
+    "Hash Table", "Math", "String", "Array"]
+
+SHORT = {"Dynamic Programming": "DP", "Heap (Priority Queue)": "Heap",
+         "Binary Indexed Tree": "Fenwick Tree"}
+
+def pick_topic(tags):
+    names = [t["name"] for t in tags or []]
+    best = next((p for p in PRIORITY if p in names), names[0] if names else "Unsorted")
+    return SHORT.get(best, best)
+
+def iso(text):
+    """Accept both 27-12-2026 (old names) and 2026-12-27."""
+    fmt = "%d-%m-%Y" if text[2] == "-" else "%Y-%m-%d"
+    return dt.datetime.strptime(text, fmt).date().isoformat()
+
+def rename_dates(tree, branch):
+    """Year-first names, so every folder sorts by date."""
+    old = list((tree / ALL).glob("??-??-???? - *.cpp"))
+    for f in old:
+        new = f.with_name(iso(f.name[:10]) + f.name[10:])
+        if types_path(f).exists():
+            types_path(f).rename(types_path(new))
+        f.rename(new)
+    if old:
+        commit_push(tree, branch, [ALL], "refactor: year-first file names")
+
+def fetch_tags(slug):
+    try:
+        if os.getenv("LEETCODE_MOCK"):
+            data = json.loads(Path(os.environ["LEETCODE_MOCK"]).read_text())
+        else:
+            query = 'query($s: String!) { question(titleSlug: $s) { topicTags { name } } }'
+            req = urllib.request.Request("https://leetcode.com/graphql",
+                json.dumps({"query": query, "variables": {"s": slug}}).encode(),
+                {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0",
+                 "Referer": "https://leetcode.com"})
+            data = json.load(urllib.request.urlopen(req, timeout=30))
+        return data["data"]["question"]["topicTags"]
+    except Exception as e:
+        print(f"::warning::Could not fetch topics for {slug}: {e}")
+        return None
+
+def fill_topics(tree):
+    """Add the Topic line to files that do not have one yet."""
+    for f in sorted((tree / ALL).glob("*.cpp")):
+        text = f.read_text(errors="ignore")
+        url = re.search(r"^// https://leetcode\.com/problems/([\w-]+).*$", text, re.M)
+        if not url or re.search(r"^// Topic:(?![ \t]*Unsorted)", text, re.M):
+            continue
+        tags = fetch_tags(url.group(1))
+        if not tags:
+            continue
+        text = re.sub(r"^// Topic:.*\n", "", text, flags=re.M)
+        url = re.search(r"^// https://leetcode\.com/.*$", text, re.M)
+        f.write_text(text[:url.end()] + f"\n// Topic: {pick_topic(tags)}" + text[url.end():])
+        commit_push(tree, DAILY, [str(f.relative_to(tree))], f"chore: topic for {f.stem}")
+
+def share_scripts(tree, branch):
+    """Keep the helper scripts identical on every branch."""
+    names = [n for n in ("commit.sh", "refresh.sh") if (MAIN / n).exists()]
+    for n in names:
+        shutil.copy(MAIN / n, tree / n)
+    if names:
+        commit_push(tree, branch, names, "chore: update helper scripts")
+
+def today_files(tree):
+    return sorted((tree / ALL).glob(f"{DMY} - *.cpp"))
+
+def migrate(tree, branch):
+    """Move files from the earlier daily/ layouts into AllDaily/."""
+    old = tree / "daily"
+    if not old.exists():
+        return
+    for f in sorted(old.rglob("*.cpp")):
+        if f.name == "solution.cpp":
+            readme = f.parent / "README.md"
+            first = readme.read_text().split("\n")[0] if readme.exists() else ""
+            title = re.sub(r" \((Easy|Medium|Hard)\)$", "", first.lstrip("# "))
+            name, date = title, f.parent.name[:10]
+        else:
+            name, date = f.stem[:-13], f.stem[-10:]
+        day = iso(date)
+        (tree / ALL).mkdir(exist_ok=True)
+        shutil.copy(f, tree / ALL / f"{day} - {safe(name) or 'Daily'}.cpp")
+    shutil.rmtree(old)
+    paths = ["daily"] + ([ALL] if (tree / ALL).exists() else [])
+    if git("ls-files", "daily", cwd=tree):
+        commit_push(tree, branch, paths, "refactor: move to AllDaily")
 
 def ensure_daily(tree):
-    have = day_dirs(tree)
-    info = fetch_daily()
-    if have:
+    extra = tree / "extra" / "README.md"
+    if not extra.exists():
+        extra.parent.mkdir(exist_ok=True)
+        extra.write_text("Any other question: add a .cpp file here, in any subfolder.\n")
+        commit_push(tree, DAILY, ["extra"], "docs: add extra folder")
+    if today_files(tree):
         return
-    header, readme, types, slug = f"// {TODAY}", f"# {TODAY}\n", None, TODAY
+    info = fetch_daily()
+    name, header, types, topic = "Daily", f"// {DMY}", None, "Unsorted"
     if info:
         q = info["question"]
-        url = "https://leetcode.com" + info["link"]
-        slug = f"{TODAY}-{q['titleSlug']}"
-        title = f"{q['questionFrontendId']}. {q['title']} ({q['difficulty']})"
-        header = f"// {title}\n// {url}"
-        readme = f"# {title}\n\n{url}\n\nApproach:\n\nTime:\nSpace:\n"
-        cpp = next((s["code"] for s in q["codeSnippets"] or [] if s["langSlug"] == "cpp"), "")
+        name = f"{q['questionFrontendId']}. {safe(q['title'])}"
+        header = (f"// {q['questionFrontendId']}. {q['title']} ({q['difficulty']})\n"
+                  f"// https://leetcode.com{info['link']}")
+        cpp = next((c["code"] for c in q["codeSnippets"] or [] if c["langSlug"] == "cpp"), "")
         types = types_from(cpp)
-    y, m, _ = TODAY.split("-")
-    folder = tree / "daily" / y / m / slug
-    folder.mkdir(parents=True)
-    (folder / "solution.cpp").write_text(header + "\n// Paste your accepted code below.\n\n")
-    (folder / "README.md").write_text(readme)
-    if types:
-        (folder / "types.h").write_text(types)
-    commit_push(tree, DAILY, ["daily"], f"chore: add {slug}")
+        topic = pick_topic(q.get("topicTags"))
+    f = tree / ALL / f"{DMY} - {name}.cpp"
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(header + f"\n// Topic: {topic}\n// Approach:\n// Time:   Space:\n"
+                 "// Paste your accepted code below.\n\n")
+    if types and not re.search(r"(struct|class) (ListNode|TreeNode)\b", types):
+        types_path(f).parent.mkdir(exist_ok=True)
+        types_path(f).write_text(types)
+    commit_push(tree, DAILY, [ALL], f"chore: add {f.stem}")
+
+NOT_DONE = "// Status: Not done for this day"
+
+def mark_missed(tree):
+    """Once a day is over, label an empty file and show it on main too."""
+    day = lambda f: iso(f.name[:10])
+    for f in sorted((tree / ALL).glob("*.cpp")):
+        lines = f.read_text(errors="ignore").splitlines()
+        if solved(f):
+            if NOT_DONE in lines:  # pasted later: drop the label
+                f.write_text("\n".join(l for l in lines if l != NOT_DONE) + "\n")
+                commit_push(tree, DAILY, [str(f.relative_to(tree))], f"chore: solved late {f.stem}")
+            continue
+        if day(f) >= TODAY:
+            continue
+        rel = str(f.relative_to(tree))
+        if NOT_DONE not in lines:
+            f.write_text("\n".join([NOT_DONE, *lines]) + "\n")
+            commit_push(tree, DAILY, [rel], f"chore: not done {f.stem}")
+        dest = MAIN / rel
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(f, dest)
+            commit_push(MAIN, "main", [rel], f"chore: not done {f.stem}")
+
+def build_topics():
+    """DailyLeetcode/<Topic>/<Day date - problem>.cpp, rebuilt from AllDaily."""
+    root = MAIN / TOPICS
+    shutil.rmtree(root, ignore_errors=True)
+    for f in sorted((MAIN / ALL).glob("*.cpp")):
+        if not solved(f):
+            continue
+        m = re.search(r"^// Topic:[ \t]*(.+)$", f.read_text(errors="ignore"), re.M)
+        topic = m.group(1).strip() if m else "Unsorted"
+        folder = root / safe(SHORT.get(topic, topic))
+        folder.mkdir(parents=True, exist_ok=True)
+        weekday = dt.date.fromisoformat(f.name[:10]).strftime("%A")
+        shutil.copy(f, folder / f"{f.name[:10]} {weekday}{f.name[10:]}")
+    if root.exists() or git("ls-files", TOPICS):
+        commit_push(MAIN, "main", [TOPICS], "docs: update topic folders")
 
 DEFAULT_TYPES = """struct ListNode { int val; ListNode* next;
  ListNode(int v=0, ListNode* n=nullptr): val(v), next(n) {} };
@@ -101,9 +244,10 @@ struct TreeNode { int val; TreeNode* left; TreeNode* right;
 """
 
 def compiles(f):
-    types = f.parent / "types.h"
-    src = "#include <bits/stdc++.h>\nusing namespace std;\n"
-    src += f'#include "{types.resolve()}"\n' if types.exists() else DEFAULT_TYPES
+    types = types_path(f)
+    src = "#include <bits/stdc++.h>\nusing namespace std;\n" + DEFAULT_TYPES
+    if types.exists():
+        src += f'#include "{types.resolve()}"\n'
     src += f'#include "{f.resolve()}"\n'
     r = subprocess.run(["g++", "-std=c++2b", "-fsyntax-only", "-x", "c++", "-"],
                        input=src, text=True, capture_output=True)
@@ -116,31 +260,29 @@ def promote(tree, branch, top):
     for f in sorted((tree / top).rglob("*.cpp")):
         rel = f.relative_to(tree)
         dest = MAIN / rel
-        if not solved(f):
-            continue
-        extras = [p for p in (f.parent / "README.md", f.parent / "types.h") if p.exists()]
-        if all((MAIN / p.relative_to(tree)).exists() and
-               (MAIN / p.relative_to(tree)).read_bytes() == p.read_bytes()
-               for p in [f, *extras]):
+        if not solved(f) or (dest.exists() and dest.read_bytes() == f.read_bytes()):
             continue
         if not compiles(f):
             ok = False
             continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        files = [f] + ([types_path(f)] if types_path(f).exists() else [])
         paths = []
-        for p in [f, *extras]:
-            shutil.copy(p, MAIN / p.relative_to(tree))
+        for p in files:
+            target = MAIN / p.relative_to(tree)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(p, target)
             paths.append(str(p.relative_to(tree)))
         # Keep you as the author so the commit counts on your contribution graph
         author = git("log", "-1", "--format=%an <%ae>", "--", str(rel), cwd=tree)
-        commit_push(MAIN, "main", paths, f"solve: {rel.parent.name}/{f.stem}", author)
+        commit_push(MAIN, "main", paths, f"solve: {f.stem}", author)
     return ok
 
 def progress(tree):
     rows = []
-    for d in sorted((tree / "daily").glob("*/*/*"), reverse=True):
-        done = (MAIN / d.relative_to(tree) / "solution.cpp").exists()
-        rows.append(f"| {d.name[:10]} | {d.name[11:] or '-'} | {'Yes' if done else 'No'} |")
+    files = (tree / ALL).glob("*.cpp")
+    for f in sorted(files, key=lambda p: p.name[:10], reverse=True):
+        done = (MAIN / f.relative_to(tree)).exists() and solved(MAIN / f.relative_to(tree))
+        rows.append(f"| {f.name[:10]} | {f.stem[13:]} | {'Yes' if done else 'No'} |")
     (MAIN / "PROGRESS.md").write_text(
         "# Daily progress\n\n| Date | Problem | Done |\n|---|---|---|\n" + "\n".join(rows) + "\n")
     commit_push(MAIN, "main", ["PROGRESS.md"], "docs: update progress")
@@ -153,11 +295,21 @@ def output(**kv):
 def sync():
     git("pull", "--rebase", "origin", "main")
     daily, contest = checkout(DAILY), checkout(CONTEST)
+    migrate(daily, DAILY)
+    migrate(MAIN, "main")
+    for tree, branch in ((daily, DAILY), (MAIN, "main")):
+        rename_dates(tree, branch)
+    share_scripts(daily, DAILY)
+    share_scripts(contest, CONTEST)
     ensure_daily(daily)
-    ok = promote(daily, DAILY, "daily")
+    fill_topics(daily)
+    mark_missed(daily)
+    ok = promote(daily, DAILY, ALL)
+    ok = promote(daily, DAILY, "extra") and ok
     ok = promote(contest, CONTEST, "contests") and ok
+    build_topics()
     progress(daily)
-    today = [MAIN / d.relative_to(daily) / "solution.cpp" for d in day_dirs(daily)]
+    today = [MAIN / f.relative_to(daily) for f in today_files(daily)]
     output(date=TODAY, solved=str(any(p.exists() for p in today)).lower())
     return ok
 
