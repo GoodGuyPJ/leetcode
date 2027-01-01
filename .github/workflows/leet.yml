@@ -2,7 +2,7 @@ name: leetcode
 
 on:
   push:
-    branches: [feature-dailyProblem, feature-contest]
+    branches: [main, feature-dailyProblem, feature-contest]
   schedule:
     # Times are UTC. IST = UTC + 5:30
     - cron: "17 0 * * *"    # 05:47 IST  create today's folder

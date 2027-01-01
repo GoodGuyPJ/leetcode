@@ -1,22 +1,24 @@
 # LeetCode
 
-| Branch | What is in it |
+| Folder on `main` | What is in it |
 |---|---|
-| `main` | Only solved code that compiles. Filled automatically. |
-| `feature-dailyProblem` | Where you paste the daily solution |
-| `feature-contest` | Where you paste contest solutions |
+| `AllDaily/` | Every daily problem in one list |
+| `DailyLeetcode/<Topic>/` | The same problems by topic, with day and date |
+| `contests/<name>/` | One folder per contest |
+| `extra/` | Any other question |
 
 Daily record: [PROGRESS.md](PROGRESS.md)
 
-## Every day (2 minutes)
-1. Solve on LeetCode and get **Accepted**.
-2. On GitHub switch to `feature-dailyProblem`, open `daily/<year>/<month>/<today>/solution.cpp`, click the pencil.
-3. Paste below the comments and press **Commit changes**.
+## Get the latest
+`bash refresh.sh` updates all branches. It says **DONE for today**, or switches to `feature-dailyProblem` and opens today's file.
+
+## Daily
+Paste below the comments in today's file in `AllDaily/` on `feature-dailyProblem`, or run `commit.sh`.
+`DailyLeetcode/` is filled automatically.
 
 ## Contest
-Actions → leetcode → Run workflow → action `contest`, type the name.
-Then paste into `contests/<name>/Q1.cpp` ... on `feature-contest`. Leave unsolved ones empty.
+Actions > leetcode > Run workflow > `contest`, type the name.
+Paste into `contests/<name>/Q1.cpp` on `feature-contest` after the contest ends.
 
-## Rules
-- The check is a compile check. Correctness is LeetCode's Accepted.
-- Write two lines of approach in the day's README before committing.
+## Extra
+Add any `.cpp` file under `extra/` on `feature-dailyProblem`.
