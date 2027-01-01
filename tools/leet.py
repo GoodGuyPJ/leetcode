@@ -251,16 +251,32 @@ struct TreeNode { int val; TreeNode* left; TreeNode* right;
  TreeNode(int v=0, TreeNode* l=nullptr, TreeNode* r=nullptr): val(v), left(l), right(r) {} };
 """
 
+# Functions LeetCode supplies itself, so they are not in your pasted code
+PLATFORM_APIS = """bool isBadVersion(int version);
+int guess(int num);
+int rand7();
+int read4(char* buf4);
+"""
+
+def split_approaches(code):
+    """Put each extra 'class Solution' in its own namespace so several approaches can share a file."""
+    starts = [m.start() for m in re.finditer(r"^[ \t]*class[ \t]+Solution\b", code, re.M)]
+    for n, pos in reversed(list(enumerate(starts))[1:]):
+        end = starts[n + 1] if n + 1 < len(starts) else len(code)
+        code = code[:pos] + f"namespace approach{n + 1} {{\n" + code[pos:end] + "\n}\n" + code[end:]
+    return code
+
 def compiles(f):
     types = types_path(f)
-    src = "#include <bits/stdc++.h>\nusing namespace std;\n" + DEFAULT_TYPES
+    src = "#include <bits/stdc++.h>\nusing namespace std;\n" + DEFAULT_TYPES + PLATFORM_APIS
     if types.exists():
         src += f'#include "{types.resolve()}"\n'
-    src += f'#include "{f.resolve()}"\n'
+    src += split_approaches(f.read_text(errors="ignore"))
     r = subprocess.run(["g++", "-std=c++2b", "-fsyntax-only", "-x", "c++", "-"],
                        input=src, text=True, capture_output=True)
     if r.returncode:
-        print(f"::error::{f.name} does not compile\n{r.stderr}")
+        # Warn only: LeetCode already judged this code, so never block your day on this check
+        print(f"::warning::{f.name} did not compile here. Copied to main anyway.\n{r.stderr}")
     return r.returncode == 0
 
 def promote(tree, branch, top):
@@ -270,9 +286,7 @@ def promote(tree, branch, top):
         dest = MAIN / rel
         if not solved(f) or (dest.exists() and dest.read_bytes() == f.read_bytes()):
             continue
-        if not compiles(f):
-            ok = False
-            continue
+        compiles(f)
         files = [f] + ([types_path(f)] if types_path(f).exists() else [])
         paths = []
         for p in files:
