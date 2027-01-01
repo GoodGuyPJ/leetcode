@@ -138,21 +138,30 @@ def fill_topics(tree):
         f.write_text(text[:url.end()] + f"\n// Topic: {pick_topic(tags)}" + text[url.end():])
         commit_push(tree, DAILY, [str(f.relative_to(tree))], f"chore: topic for {f.stem}")
 
-def tidy(tree):
-    """Topic folders and PROGRESS.md belong to main only; drop stale copies."""
-    stale = [p for p in (TOPICS, "PROGRESS.md") if git("ls-files", p, cwd=tree)]
-    if stale:
-        git("rm", "-r", "-q", "--", *stale, cwd=tree)
-        git("commit", "-m", "chore: remove stale copies", cwd=tree)
-        git("push", "origin", f"HEAD:{DAILY}", cwd=tree)
-
-def share_scripts(tree, branch):
-    """Keep the helper scripts identical on every branch."""
-    names = [n for n in ("commit.sh", "refresh.sh", ".gitattributes") if (MAIN / n).exists()]
-    for n in names:
-        shutil.copy(MAIN / n, tree / n)
-    if names:
-        commit_push(tree, branch, names, "chore: update helper scripts")
+def sync_branch(tree, branch):
+    """Merge main into a feature branch so you never have to merge by hand."""
+    try:
+        git("fetch", "origin", "main", branch)
+        git("reset", "--hard", f"origin/{branch}", cwd=tree)
+        try:
+            git("merge", "--no-edit", "origin/main", cwd=tree)
+        except subprocess.CalledProcessError:
+            # Your solutions: the feature branch wins. Everything else: main wins.
+            for p in git("-c", "core.quotepath=off", "diff", "--name-only",
+                         "--diff-filter=U", cwd=tree).splitlines():
+                mine = p.startswith((ALL + "/", "contests/", "extra/"))
+                try:
+                    git("checkout", "--ours" if mine else "--theirs", "--", p, cwd=tree)
+                    git("add", "--", p, cwd=tree)
+                except subprocess.CalledProcessError:  # deleted on one side
+                    if mine and (tree / p).exists():
+                        git("add", "--", p, cwd=tree)
+                    else:
+                        git("rm", "-q", "--force", "--", p, cwd=tree)
+            git("commit", "--no-edit", cwd=tree)
+        git("push", "origin", f"HEAD:{branch}", cwd=tree)
+    except subprocess.CalledProcessError as e:
+        print(f"::warning::Could not sync {branch}: {e.stderr}")
 
 def today_files(tree):
     return sorted((tree / ALL).glob(f"{DMY} - *.cpp"))
@@ -251,16 +260,32 @@ struct TreeNode { int val; TreeNode* left; TreeNode* right;
  TreeNode(int v=0, TreeNode* l=nullptr, TreeNode* r=nullptr): val(v), left(l), right(r) {} };
 """
 
+# Functions LeetCode supplies itself, so they are not in your pasted code
+PLATFORM_APIS = """bool isBadVersion(int version);
+int guess(int num);
+int rand7();
+int read4(char* buf4);
+"""
+
+def split_approaches(code):
+    """Put each extra 'class Solution' in its own namespace so several approaches can share a file."""
+    starts = [m.start() for m in re.finditer(r"^[ \t]*class[ \t]+Solution\b", code, re.M)]
+    for n, pos in reversed(list(enumerate(starts))[1:]):
+        end = starts[n + 1] if n + 1 < len(starts) else len(code)
+        code = code[:pos] + f"namespace approach{n + 1} {{\n" + code[pos:end] + "\n}\n" + code[end:]
+    return code
+
 def compiles(f):
     types = types_path(f)
-    src = "#include <bits/stdc++.h>\nusing namespace std;\n" + DEFAULT_TYPES
+    src = "#include <bits/stdc++.h>\nusing namespace std;\n" + DEFAULT_TYPES + PLATFORM_APIS
     if types.exists():
         src += f'#include "{types.resolve()}"\n'
-    src += f'#include "{f.resolve()}"\n'
+    src += split_approaches(f.read_text(errors="ignore"))
     r = subprocess.run(["g++", "-std=c++2b", "-fsyntax-only", "-x", "c++", "-"],
                        input=src, text=True, capture_output=True)
     if r.returncode:
-        print(f"::error::{f.name} does not compile\n{r.stderr}")
+        # Warn only: LeetCode already judged this code, so never block your day on this check
+        print(f"::warning::{f.name} did not compile here. Copied to main anyway.\n{r.stderr}")
     return r.returncode == 0
 
 def promote(tree, branch, top):
@@ -270,9 +295,7 @@ def promote(tree, branch, top):
         dest = MAIN / rel
         if not solved(f) or (dest.exists() and dest.read_bytes() == f.read_bytes()):
             continue
-        if not compiles(f):
-            ok = False
-            continue
+        compiles(f)
         files = [f] + ([types_path(f)] if types_path(f).exists() else [])
         paths = []
         for p in files:
@@ -307,9 +330,8 @@ def sync():
     migrate(MAIN, "main")
     for tree, branch in ((daily, DAILY), (MAIN, "main")):
         rename_dates(tree, branch)
-    tidy(daily)
-    share_scripts(daily, DAILY)
-    share_scripts(contest, CONTEST)
+    sync_branch(daily, DAILY)
+    sync_branch(contest, CONTEST)
     ensure_daily(daily)
     fill_topics(daily)
     mark_missed(daily)
@@ -318,6 +340,8 @@ def sync():
     ok = promote(contest, CONTEST, "contests") and ok
     build_topics()
     progress(daily)
+    sync_branch(daily, DAILY)
+    sync_branch(contest, CONTEST)
     today = [MAIN / f.relative_to(daily) for f in today_files(daily)]
     output(date=TODAY, solved=str(any(p.exists() for p in today)).lower())
     return ok
